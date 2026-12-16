@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from "react";
+﻿import { useEffect, useRef, useState } from "react";
 import { createApiClient } from "@aitrainer/api-client";
 import type { AgentResponse, Exercise, HealthResponse, PendingAction, ToolTrace, Workout } from "@aitrainer/contracts";
 
@@ -46,6 +46,7 @@ export function App() {
   const [deleting, setDeleting] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const chatRef = useRef<HTMLDivElement>(null);
 
   async function refresh() {
     const [workoutData, exerciseData, healthData] = await Promise.all([
@@ -61,6 +62,12 @@ export function App() {
   useEffect(() => {
     void refresh().catch((reason) => setError(reason instanceof Error ? reason.message : "Ошибка загрузки"));
   }, []);
+
+  useEffect(() => {
+    const chat = chatRef.current;
+    if (!chat) return;
+    chat.scrollTo({ top: chat.scrollHeight, behavior: "smooth" });
+  }, [messages, mode]);
 
   const exerciseName = (id: string) => exercises.find((item) => item.id === id)?.name ?? id;
 
@@ -190,7 +197,7 @@ export function App() {
               </button>
             </div>
           </div>
-          <div className="chat">
+          <div className="chat" ref={chatRef}>
             {messages.length === 0 && (
               <div className="empty">
                 {mode === "observer"

@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from "react";
+﻿import { useEffect, useRef, useState, type ComponentRef } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -45,6 +45,7 @@ export default function App() {
   const [sessionId] = useState(() => `mobile-${Date.now().toString(36)}-${newId()}`);
   const [online, setOnline] = useState(false);
   const [model, setModel] = useState("AI");
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
 
   async function refresh() {
     const [workoutData, exerciseData, health] = await Promise.all([
@@ -61,6 +62,12 @@ export default function App() {
   useEffect(() => {
     void refresh();
   }, []);
+
+  useEffect(() => {
+    if (tab !== "chat") return;
+    const timer = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 50);
+    return () => clearTimeout(timer);
+  }, [messages, tab]);
 
   async function send() {
     const question = text.trim();
@@ -143,7 +150,7 @@ export default function App() {
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === "ios" ? "padding" : undefined}>
       <StatusBar style="light" />
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView ref={scrollRef} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Text style={styles.eyebrow}>DAY 32 · MOBILE</Text>
         <Text style={styles.title}>AI-тренер</Text>
         <Text style={[styles.health, online ? styles.online : styles.offline]}>
