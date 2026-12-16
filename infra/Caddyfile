@@ -9,7 +9,7 @@
     reverse_proxy api:8787
   }
 
-  handle_path /grafana/* {
+  handle /grafana/* {
     reverse_proxy grafana:3000
   }
 
