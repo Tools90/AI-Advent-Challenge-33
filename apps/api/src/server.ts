@@ -33,6 +33,11 @@ import {
   type TelemetryState,
 } from "./telemetry";
 import {
+  appendConversationMessages,
+  getConversationContext,
+  summarizeConversationIfNeeded,
+} from "./conversation";
+import {
   AgentRequestSchema,
   AgentResponseSchema,
   ConfirmRequestSchema,
@@ -182,6 +187,7 @@ type PendingRecord = {
   messages: ChatMessage[];
   toolCallId: string;
   createdAt: number;
+  sessionId?: string;
 };
 
 const pendingStore = new Map<string, PendingRecord>();
@@ -635,14 +641,64 @@ async function deepSeekChat(
   }
 }
 
-function systemPrompt(ragContext: string): string {
+const SUMMARY_SYSTEM_PROMPT =
+  "Ты сжимаешь историю диалога. Сохрани все конкретные детали: имена, сроки, бюджеты, ограничения, принятые решения, названия технологий и географию. Не добавляй того, чего не было. Верни только краткое summary.";
+
+async function summarizeConversationText(input: string, telemetry?: TelemetryState): Promise<string | null> {
+  if (!DEEPSEEK_API_KEY) return null;
+  const startedAt = Date.now();
+  try {
+    const response = await fetch(`${DEEPSEEK_BASE_URL}/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${DEEPSEEK_API_KEY}` },
+      body: JSON.stringify({
+        model: DEEPSEEK_MODEL,
+        messages: [
+          { role: "system", content: SUMMARY_SYSTEM_PROMPT },
+          { role: "user", content: input },
+        ],
+        temperature: 0.1,
+        max_tokens: 500,
+        stream: false,
+      }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!response.ok) {
+      observeModelCall(telemetry, {
+        ok: false,
+        durationMs: Date.now() - startedAt,
+        errorType: response.status === 429 ? "rate_limit" : "provider_error",
+      });
+      return null;
+    }
+    const data = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string | null } }>;
+      usage?: DeepSeekUsage;
+    };
+    observeModelCall(telemetry, { ok: true, durationMs: Date.now() - startedAt, usage: data.usage });
+    return data.choices?.[0]?.message?.content?.trim() || null;
+  } catch (error) {
+    observeModelCall(telemetry, { ok: false, durationMs: Date.now() - startedAt, errorType: classifyAiError(error) });
+    return null;
+  }
+}
+
+async function maybeSummarizeConversation(sessionId: string, telemetry?: TelemetryState): Promise<void> {
+  try {
+    await summarizeConversationIfNeeded(sessionId, (input) => summarizeConversationText(input, telemetry));
+  } catch (error) {
+    console.warn("conversation summary failed", error instanceof Error ? error.message : String(error));
+  }
+}
+
+function systemPrompt(ragContext: string, summary = ""): string {
   return `Ты AI-тренер внутри приложения. Помогаешь с упражнениями, тренировками и восстановлением.
 Используй инструменты для операций сервиса; не выдумывай данные. Если не хватает обязательных данных, задай уточняющий вопрос.
 Изменяющие операции (create_workout, update_workout, add_exercise_to_workout) backend выполнит только после подтверждения пользователя. Если пользователь просит изменить данные, обязательно вызови соответствующий инструмент изменения; backend сам создаст запрос на подтверждение, не ограничивайся текстовым вопросом. Если пользователь просит создать тренировку и добавить в неё упражнения, сначала найди подходящие упражнения read-инструментами, затем передай их все в create_workout в поле items — пользователь должен подтвердить создание тренировки с упражнениями одним действием. Не создавай пустую тренировку и не используй add_exercise_to_workout для новой тренировки, если упражнения можно было включить в create_workout. Если запрос содержит несколько шагов (например, создать тренировку, найти упражнения и добавить их), выполняй шаги по порядку; после подтверждения изменения продолжай оставшиеся шаги.
 Если инструмент вернул ошибку, сообщи пользователю точную проблему.
 Отвечай по-русски, кратко и по делу. Если используешь методические материалы, укажи источник в квадратных скобках.
 Методические материалы:
-${ragContext || "нет"}`;
+${ragContext || "нет"}${summary.trim() ? `\n\nКраткое содержание предыдущей части диалога:\n${summary.trim()}` : ""}`;
 }
 
 function confirmationFallback(result: { ok: boolean; data?: unknown; error?: string }): string {
@@ -660,6 +716,7 @@ async function runAgent(
   trace: ToolTrace[],
   allowWrite = true,
   telemetry?: TelemetryState,
+  sessionId?: string,
 ): Promise<AgentResponse> {
   let current = [...messages];
   for (let step = 0; step < 6; step += 1) {
@@ -706,7 +763,13 @@ async function runAgent(
           ...current,
           { role: "assistant", content: assistant.content ?? null, tool_calls: [call] },
         ];
-        pendingStore.set(prepared.id, { action: prepared, messages: pendingMessages, toolCallId: call.id, createdAt: Date.now() });
+        pendingStore.set(prepared.id, {
+          action: prepared,
+          messages: pendingMessages,
+          toolCallId: call.id,
+          createdAt: Date.now(),
+          sessionId,
+        });
         trackToolCall(telemetry, call.function.name, "pending");
         trace.push({ name: call.function.name, args, ok: true, summary: "ожидает подтверждения", confirmationRequired: true });
         return AgentResponseSchema.parse({
@@ -782,18 +845,26 @@ app.delete("/api/workouts/:id", async (request, reply) => {
 app.post("/api/agent/chat", async (request, reply) => {
   const parsed = AgentRequestSchema.safeParse(request.body);
   if (!parsed.success) return reply.status(400).send({ error: "Нужно непустое сообщение" });
-  const repeated = isRepeatedRequest(`chat:${request.ip}:${requestHash(parsed.data.message.trim().toLowerCase())}`);
+  const sessionId = parsed.data.sessionId?.trim() || `ip:${request.ip}`;
+  const repeated = isRepeatedRequest(`chat:${sessionId}:${requestHash(parsed.data.message.trim().toLowerCase())}`);
   if (repeated) agentRepeatedRequestsTotal.inc({ type: "chat" });
   const telemetry = createTelemetryState(String(request.id), "chat", DEEPSEEK_MODEL, repeated, parsed.data.message.slice(0, 160));
   const rag = knowledgeSearch(parsed.data.message, 3)
     .map((item) => `[${item.source}] ${item.title}: ${item.text}`)
     .join("\n");
+  const conversation = await getConversationContext(sessionId);
   const messages: ChatMessage[] = [
-    { role: "system", content: systemPrompt(rag) },
+    { role: "system", content: systemPrompt(rag, conversation.summary) },
+    ...conversation.messages.map((message) => ({ role: message.role, content: message.content })),
     { role: "user", content: parsed.data.message },
   ];
   try {
-    const result = await runAgent(messages, [], true, telemetry);
+    const result = await runAgent(messages, [], true, telemetry, sessionId);
+    await appendConversationMessages(sessionId, [
+      { role: "user", content: parsed.data.message },
+      { role: "assistant", content: result.answer },
+    ]);
+    await maybeSummarizeConversation(sessionId, telemetry);
     await finishAgentTelemetry(telemetry, 200);
     return result;
   } catch (error) {
@@ -817,6 +888,10 @@ app.post("/api/agent/confirm", async (request, reply) => {
   }
   pendingStore.delete(parsed.data.actionId);
   if (!parsed.data.approve) {
+    if (record.sessionId) {
+      await appendConversationMessages(record.sessionId, [{ role: "assistant", content: "Действие отменено." }]);
+      await maybeSummarizeConversation(record.sessionId, telemetry);
+    }
     await finishAgentTelemetry(telemetry, 200);
     return ConfirmResponseSchema.parse({ ok: true, answer: "Действие отменено.", toolTrace: [], pendingActions: [] });
   }
@@ -839,16 +914,25 @@ app.post("/api/agent/confirm", async (request, reply) => {
     },
   ];
   try {
-    const final = await runAgent(messages, trace, true, telemetry);
+    const final = await runAgent(messages, trace, true, telemetry, record.sessionId);
+    if (record.sessionId) {
+      await appendConversationMessages(record.sessionId, [{ role: "assistant", content: final.answer }]);
+      await maybeSummarizeConversation(record.sessionId, telemetry);
+    }
     await finishAgentTelemetry(telemetry, 200);
     return ConfirmResponseSchema.parse({ ok: result.ok, answer: final.answer, toolTrace: final.toolTrace, pendingActions: final.pendingActions });
   } catch (error) {
     request.log.warn({ err: error, actionId: parsed.data.actionId }, "AI confirmation follow-up failed");
     telemetry.errorType = "ai_followup_failed";
+    const fallbackAnswer = confirmationFallback(result);
+    if (record.sessionId) {
+      await appendConversationMessages(record.sessionId, [{ role: "assistant", content: fallbackAnswer }]);
+      await maybeSummarizeConversation(record.sessionId, telemetry);
+    }
     await finishAgentTelemetry(telemetry, 200);
     return ConfirmResponseSchema.parse({
       ok: result.ok,
-      answer: confirmationFallback(result),
+      answer: fallbackAnswer,
       toolTrace: trace,
       pendingActions: [],
     });

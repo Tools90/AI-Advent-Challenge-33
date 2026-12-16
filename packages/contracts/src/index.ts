@@ -43,6 +43,7 @@ export const PendingActionSchema = z.object({
 
 export const AgentRequestSchema = z.object({
   message: z.string().trim().min(1).max(4000),
+  sessionId: z.string().trim().min(1).max(128).optional(),
 });
 
 export const AgentResponseSchema = z.object({

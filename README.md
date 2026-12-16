@@ -46,6 +46,16 @@ Observer раз в минуту проверяет:
 
 Периодическая сводка отправляется каждые `REPORT_INTERVAL_MINUTES` минут (по умолчанию 10) и охватывает этот же интервал. Канал — Telegram Bot API (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`). Повторы алертов ограничены `ALERT_COOLDOWN_MINUTES`; первые `ALERT_STARTUP_GRACE_SECONDS` секунд после старта observer алерты не проверяются, чтобы деплой не вызывал ложных срабатываний. Состояние (включая `lastReportAt`) хранится в `/data/observer-state.json`.
 
+## История диалога
+
+Как в Day 9/10: последние 10 сообщений (5 пар user/assistant) идут в контекст, старые вытесненные сообщения раз в 10 сообщений сжимаются DeepSeek в `summary`. В контекст попадают `summary` + последние сообщения + ещё не суммированные вытесненные сообщения.
+
+- `HISTORY_RECENT_MESSAGES` — размер свежего окна (по умолчанию 10 = 5 пар);
+- `HISTORY_SUMMARY_EVERY_MESSAGES` — как часто обновлять summary (по умолчанию каждые 10 вытесненных сообщений);
+- `CONVERSATIONS_FILE` — персистентное хранилище `/data/conversations.json`; observer использует `/data/observer-conversations.json`.
+
+Web и mobile передают `sessionId`; web хранит его в `localStorage`, поэтому история сохраняется между перезагрузками страницы.
+
 ## Проверка отказа
 
 ```bash

@@ -12,6 +12,11 @@ import {
   summarizeTelemetry,
   topTelemetryRequests,
 } from "./telemetry";
+import {
+  appendConversationMessages,
+  getConversationContext,
+  summarizeConversationIfNeeded,
+} from "./conversation";
 
 const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 dotenv.config({ path: resolve(ROOT_DIR, ".env") });
@@ -186,7 +191,7 @@ const OBSERVER_TOOL_DEFS = [
   },
 ];
 
-function observerPrompt(): string {
+function observerPrompt(summary = ""): string {
   return `Ты агент-наблюдатель за сервисом AI Trainer. Ты отвечаешь на вопросы о состоянии сервиса, расходе, токенах, задержках, ошибках, вызовах инструментов и повторных запросах.
 Правила:
 1. Перед любым ответом о состоянии сервиса, расходе, ошибках, задержках или причинах сбоя обязательно вызови инструменты мониторинга. Не отвечай по памяти и не выдумывай цифры.
@@ -194,7 +199,7 @@ function observerPrompt(): string {
 3. Если пользователь спрашивает «что происходит» или «почему сломалось», проверь get_service_health, get_monitoring_summary и get_recent_errors. При недоступном API скажи об этом прямо и назови время проверки.
 4. В ответе указывай период, конкретные числа и при необходимости id запросов. Стоимость — оценка по настроенным тарифам.
 5. Если инструмент вернул ошибку или данных нет, сообщи об этом и не строй догадок.
-6. Отвечай по-русски, кратко и по делу.`;
+6. Отвечай по-русски, кратко и по делу.${summary.trim() ? `\n\nКраткое содержание предыдущей части диалога:\n${summary.trim()}` : ""}`;
 }
 
 async function observerModel(messages: ChatMessage[]): Promise<{ content: string | null; tool_calls?: ToolCall[] }> {
@@ -513,17 +518,61 @@ app.get("/monitoring/errors", async (request) => {
 
 app.get("/monitoring/health", async () => getHealthReport());
 
+const SUMMARY_SYSTEM_PROMPT =
+  "Ты сжимаешь историю диалога. Сохрани все конкретные детали: имена, сроки, бюджеты, ограничения, принятые решения, названия технологий и географию. Не добавляй того, чего не было. Верни только краткое summary.";
+
+async function observerSummaryText(input: string): Promise<string | null> {
+  if (!DEEPSEEK_API_KEY) return null;
+  try {
+    const response = await fetch(`${DEEPSEEK_BASE_URL}/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${DEEPSEEK_API_KEY}` },
+      body: JSON.stringify({
+        model: DEEPSEEK_MODEL,
+        messages: [
+          { role: "system", content: SUMMARY_SYSTEM_PROMPT },
+          { role: "user", content: input },
+        ],
+        temperature: 0.1,
+        max_tokens: 500,
+        stream: false,
+      }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!response.ok) return null;
+    const data = (await response.json()) as { choices?: Array<{ message?: { content?: string | null } }> };
+    return data.choices?.[0]?.message?.content?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+async function maybeSummarizeObserverConversation(sessionId: string): Promise<void> {
+  try {
+    await summarizeConversationIfNeeded(sessionId, observerSummaryText);
+  } catch (error) {
+    console.warn("observer conversation summary failed", error instanceof Error ? error.message : String(error));
+  }
+}
+
 app.post("/chat", async (request, reply) => {
   const parsed = AgentRequestSchema.safeParse(request.body);
   if (!parsed.success) return reply.status(400).send({ error: "Нужно непустое сообщение" });
+  const sessionId = `observer:${parsed.data.sessionId?.trim() || `ip:${request.ip}`}`;
+  const conversation = await getConversationContext(sessionId);
+  const messages: ChatMessage[] = [
+    { role: "system", content: observerPrompt(conversation.summary) },
+    ...conversation.messages.map((message) => ({ role: message.role, content: message.content })),
+    { role: "user", content: parsed.data.message },
+  ];
   try {
-    return await runObserverAgent(
-      [
-        { role: "system", content: observerPrompt() },
-        { role: "user", content: parsed.data.message },
-      ],
-      [],
-    );
+    const result = await runObserverAgent(messages, []);
+    await appendConversationMessages(sessionId, [
+      { role: "user", content: parsed.data.message },
+      { role: "assistant", content: result.answer },
+    ]);
+    await maybeSummarizeObserverConversation(sessionId);
+    return result;
   } catch (error) {
     return reply.status(503).send({ error: error instanceof Error ? error.message : "Ошибка агента-наблюдателя" });
   }

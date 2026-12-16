@@ -48,10 +48,10 @@ export function createApiClient({ baseUrl, fetchImpl = fetch }: ApiClientOptions
     getInitialState: () => request<InitialStateResponse>("/api/initial-state"),
     deleteWorkout: (id: string) =>
       request<DeleteWorkoutResponse>(`/api/workouts/${encodeURIComponent(id)}`, { method: "DELETE" }),
-    agentChat: (message: string) =>
+    agentChat: (message: string, sessionId?: string) =>
       request<AgentResponse>("/api/agent/chat", {
         method: "POST",
-        body: JSON.stringify({ message }),
+        body: JSON.stringify({ message, ...(sessionId ? { sessionId } : {}) }),
       }),
     confirmAction: (actionId: string, approve: boolean) =>
       request<ConfirmResponse>("/api/agent/confirm", {

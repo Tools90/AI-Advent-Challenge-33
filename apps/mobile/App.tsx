@@ -42,6 +42,7 @@ export default function App() {
   const [confirming, setConfirming] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("workouts");
+  const [sessionId] = useState(() => `mobile-${Date.now().toString(36)}-${newId()}`);
   const [online, setOnline] = useState(false);
   const [model, setModel] = useState("AI");
 
@@ -73,7 +74,7 @@ export default function App() {
       { id: assistantId, role: "assistant", content: "", loading: true },
     ]);
     try {
-      const result = await api.agentChat(question);
+      const result = await api.agentChat(question, sessionId);
       setMessages((items) =>
         items.map((item) =>
           item.id === assistantId

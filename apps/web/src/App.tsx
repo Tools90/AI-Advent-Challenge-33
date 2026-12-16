@@ -20,11 +20,26 @@ function newId() {
   return Math.random().toString(36).slice(2);
 }
 
+function getOrCreateSessionId(kind: "trainer" | "observer"): string {
+  const key = `ai-trainer-session-${kind}`;
+  try {
+    const existing = window.localStorage.getItem(key);
+    if (existing) return existing;
+    const created = `${kind}-${Date.now().toString(36)}-${newId()}`;
+    window.localStorage.setItem(key, created);
+    return created;
+  } catch {
+    return `${kind}-${Date.now().toString(36)}-${newId()}`;
+  }
+}
+
 export function App() {
   const [workouts, setWorkouts] = useState<Workout[]>([]);
   const [exercises, setExercises] = useState<Exercise[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [mode, setMode] = useState<ChatMode>("trainer");
+  const [trainerSessionId] = useState(() => getOrCreateSessionId("trainer"));
+  const [observerSessionId] = useState(() => getOrCreateSessionId("observer"));
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -49,11 +64,11 @@ export function App() {
 
   const exerciseName = (id: string) => exercises.find((item) => item.id === id)?.name ?? id;
 
-  async function observerChat(message: string): Promise<AgentResponse> {
+  async function observerChat(message: string, sessionId: string): Promise<AgentResponse> {
     const response = await fetch("/observer/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({ message, sessionId }),
     });
     const data = (await response.json().catch(() => ({}))) as AgentResponse & { error?: string };
     if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
@@ -73,7 +88,10 @@ export function App() {
       { id: assistantId, role: "assistant", content: "", loading: true },
     ]);
     try {
-      const result = mode === "observer" ? await observerChat(question) : await api.agentChat(question);
+      const result =
+        mode === "observer"
+          ? await observerChat(question, observerSessionId)
+          : await api.agentChat(question, trainerSessionId);
       setMessages((items) =>
         items.map((item) =>
           item.id === assistantId

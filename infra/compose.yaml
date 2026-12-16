@@ -13,6 +13,9 @@
       PORT: "8787"
       DATA_FILE: "/data/trainer.json"
       TELEMETRY_FILE: "/data/telemetry.jsonl"
+      CONVERSATIONS_FILE: "/data/conversations.json"
+      HISTORY_RECENT_MESSAGES: "${HISTORY_RECENT_MESSAGES:-10}"
+      HISTORY_SUMMARY_EVERY_MESSAGES: "${HISTORY_SUMMARY_EVERY_MESSAGES:-10}"
     volumes:
       - trainer-data:/data
     expose:
@@ -36,6 +39,9 @@
       DEEPSEEK_BASE_URL: "${DEEPSEEK_BASE_URL:-https://api.deepseek.com}"
       DATA_FILE: "/data/trainer.json"
       TELEMETRY_FILE: "/data/telemetry.jsonl"
+      CONVERSATIONS_FILE: "/data/observer-conversations.json"
+      HISTORY_RECENT_MESSAGES: "${HISTORY_RECENT_MESSAGES:-10}"
+      HISTORY_SUMMARY_EVERY_MESSAGES: "${HISTORY_SUMMARY_EVERY_MESSAGES:-10}"
       OBSERVER_STATE_FILE: "/data/observer-state.json"
     volumes:
       - trainer-data:/data
