@@ -335,6 +335,20 @@ async function sendTelegram(text: string): Promise<boolean> {
       console.error("Telegram send failed", response.status, (await response.text()).slice(0, 200));
       return false;
     }
+    const result = (await response.json().catch(() => ({}))) as {
+      ok?: boolean;
+      description?: string;
+      result?: { message_id?: number; chat?: { id?: number } };
+    };
+    if (result.ok === false) {
+      console.error("Telegram send failed", result.description ?? "unknown error");
+      return false;
+    }
+    console.log("Telegram message sent", {
+      messageId: result.result?.message_id,
+      chatId: result.result?.chat?.id,
+      length: text.length,
+    });
     return true;
   } catch (error) {
     console.error("Telegram send failed", error instanceof Error ? error.message : String(error));
