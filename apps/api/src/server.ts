@@ -698,6 +698,7 @@ function systemPrompt(ragContext: string, summary = ""): string {
 Если инструмент вернул ошибку, сообщи пользователю точную проблему.
 История диалога — только контекст, а не источник истины о данных сервиса. Перед ответом о существующих тренировках и перед изменением существующей тренировки проверяй актуальные данные через list_workouts. Если в истории сказано, что тренировка создана, но в list_workouts её нет — значит, действие не выполнено; сообщи об этом.
 Сообщение «Нужно подтверждение: ...» в истории означает, что действие ещё НЕ выполнено, а только ожидает нажатия кнопки. Если пользователь пишет подтверждение текстом («подтверждаю», «да, создавай» и т.п.), НЕ считай действие выполненным: снова вызови соответствующий инструмент изменения, чтобы backend создал новую карточку подтверждения. Никогда не утверждай, что тренировка создана/изменена/удалена или упражнение добавлено, пока не получен результат выполнения после нажатия кнопки «Подтвердить».
+Никогда не пиши фразы «Нужно подтверждение», «Ожидает подтверждения» или описание карточки подтверждения обычным текстом: эта фраза формируется только backend при реальном вызове инструмента изменения. Если нужно изменить данные, вызови инструмент; если инструмент не вызван, не изображай подтверждение.
 Отвечай по-русски, кратко и по делу. Если используешь методические материалы, укажи источник в квадратных скобках.
 Методические материалы:
 ${ragContext || "нет"}${summary.trim() ? `\n\nКраткое содержание предыдущей части диалога:\n${summary.trim()}` : ""}`;
@@ -803,6 +804,39 @@ async function runAgent(
   });
 }
 
+const UNBACKED_PENDING_PATTERN = /(нужно подтверждение|ожидает подтверждения|требуется подтверждение)/i;
+
+function isUnbackedPending(result: AgentResponse): boolean {
+  return result.pendingActions.length === 0 && UNBACKED_PENDING_PATTERN.test(result.answer);
+}
+
+async function runChatAgent(
+  messages: ChatMessage[],
+  telemetry: TelemetryState,
+  sessionId: string,
+): Promise<AgentResponse> {
+  let result = await runAgent(messages, [], true, telemetry, sessionId);
+  if (!isUnbackedPending(result)) return result;
+  const retryMessages: ChatMessage[] = [
+    ...messages,
+    { role: "assistant", content: result.answer },
+    {
+      role: "system",
+      content:
+        "Ты написал текст подтверждения, но не вызвал инструмент изменения, поэтому карточка подтверждения не создана. Если пользователь просит создать, изменить, удалить данные или добавить упражнение, прямо сейчас вызови соответствующий инструмент изменения. Не пиши «Нужно подтверждение» обычным текстом.",
+    },
+  ];
+  result = await runAgent(retryMessages, [], true, telemetry, sessionId);
+  if (isUnbackedPending(result)) {
+    return {
+      answer: "Не удалось сформировать карточку подтверждения. Повторите запрос, пожалуйста.",
+      toolTrace: result.toolTrace,
+      pendingActions: [],
+    };
+  }
+  return result;
+}
+
 async function health() {
   if (!DEEPSEEK_API_KEY) return { ok: false, model: DEEPSEEK_MODEL, provider: "deepseek", aiOnline: false, error: "API-ключ DeepSeek не найден на сервере" };
   try {
@@ -861,7 +895,7 @@ app.post("/api/agent/chat", async (request, reply) => {
     { role: "user", content: parsed.data.message },
   ];
   try {
-    const result = await runAgent(messages, [], true, telemetry, sessionId);
+    const result = await runChatAgent(messages, telemetry, sessionId);
     const historyAnswer = result.pendingActions.length
       ? `Ожидает подтверждения пользователя (действие НЕ выполнено): ${result.answer}`
       : result.answer;
