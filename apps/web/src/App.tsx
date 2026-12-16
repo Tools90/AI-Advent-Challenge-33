@@ -36,8 +36,12 @@ function getOrCreateSessionId(kind: "trainer" | "observer"): string {
 export function App() {
   const [workouts, setWorkouts] = useState<Workout[]>([]);
   const [exercises, setExercises] = useState<Exercise[]>([]);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messagesByMode, setMessagesByMode] = useState<Record<ChatMode, ChatMessage[]>>({
+    trainer: [],
+    observer: [],
+  });
   const [mode, setMode] = useState<ChatMode>("trainer");
+  const messages = messagesByMode[mode];
   const [trainerSessionId] = useState(() => getOrCreateSessionId("trainer"));
   const [observerSessionId] = useState(() => getOrCreateSessionId("observer"));
   const [text, setText] = useState("");
@@ -71,6 +75,13 @@ export function App() {
 
   const exerciseName = (id: string) => exercises.find((item) => item.id === id)?.name ?? id;
 
+  function updateMessages(activeMode: ChatMode, updater: (items: ChatMessage[]) => ChatMessage[]) {
+    setMessagesByMode((current) => ({
+      ...current,
+      [activeMode]: updater(current[activeMode]),
+    }));
+  }
+
   async function observerChat(message: string, sessionId: string): Promise<AgentResponse> {
     const response = await fetch("/observer/chat", {
       method: "POST",
@@ -85,21 +96,22 @@ export function App() {
   async function send(message = text) {
     const question = message.trim();
     if (!question || busy) return;
+    const activeMode = mode;
     setText("");
     setBusy(true);
     setError("");
     const assistantId = newId();
-    setMessages((items) => [
+    updateMessages(activeMode, (items) => [
       ...items,
       { id: newId(), role: "user", content: question },
       { id: assistantId, role: "assistant", content: "", loading: true },
     ]);
     try {
       const result =
-        mode === "observer"
+        activeMode === "observer"
           ? await observerChat(question, observerSessionId)
           : await api.agentChat(question, trainerSessionId);
-      setMessages((items) =>
+      updateMessages(activeMode, (items) =>
         items.map((item) =>
           item.id === assistantId
             ? {
@@ -113,10 +125,14 @@ export function App() {
         ),
       );
     } catch (reason) {
-      setMessages((items) =>
+      updateMessages(activeMode, (items) =>
         items.map((item) =>
           item.id === assistantId
-            ? { ...item, loading: false, error: reason instanceof Error ? reason.message : mode === "observer" ? "Ошибка наблюдателя" : "Ошибка AI" }
+            ? {
+                ...item,
+                loading: false,
+                error: reason instanceof Error ? reason.message : activeMode === "observer" ? "Ошибка наблюдателя" : "Ошибка AI",
+              }
             : item,
         ),
       );
@@ -130,7 +146,7 @@ export function App() {
     setError("");
     try {
       const result = await api.confirmAction(actionId, approve);
-      setMessages((items) =>
+      updateMessages("trainer", (items) =>
         items.map((item) =>
           item.id === messageId
             ? {
@@ -189,10 +205,10 @@ export function App() {
           <div className="chat-head">
             <h2>{mode === "observer" ? "Чат с наблюдателем" : "Чат с AI-тренером"}</h2>
             <div className="mode-switch">
-              <button className={mode === "trainer" ? "active" : ""} disabled={busy} onClick={() => setMode("trainer")}>
+              <button className={mode === "trainer" ? "active" : ""} disabled={busy} onClick={() => { setMode("trainer"); setError(""); }}>
                 AI-тренер
               </button>
-              <button className={mode === "observer" ? "active" : ""} disabled={busy} onClick={() => setMode("observer")}>
+              <button className={mode === "observer" ? "active" : ""} disabled={busy} onClick={() => { setMode("observer"); setError(""); }}>
                 Наблюдатель
               </button>
             </div>
