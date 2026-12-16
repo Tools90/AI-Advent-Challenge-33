@@ -230,6 +230,7 @@ export default function App() {
                     {(message.pending ?? []).map((action) => (
                       <View style={styles.pending} key={action.id}>
                         <Text style={styles.pendingText}>{action.description}</Text>
+                        <Text style={styles.pendingNote}>Нажмите «Подтвердить», чтобы выполнить действие. Текст в чате его не подтверждает.</Text>
                         <View style={styles.row}>
                           <Pressable
                             style={styles.primary}
@@ -310,6 +311,7 @@ const styles = StyleSheet.create({
   error: { color: "#fecaca", fontSize: 12 },
   pending: { padding: 10, borderWidth: 1, borderColor: "#b7791f", borderRadius: 10, backgroundColor: "#3a220d", gap: 8 },
   pendingText: { color: "#fde68a", fontSize: 12 },
+  pendingNote: { color: "#fdba74", fontSize: 10, lineHeight: 15 },
   input: { minHeight: 80, borderWidth: 1, borderColor: "#26364d", borderRadius: 11, backgroundColor: "#07101d", color: "#e8eef8", padding: 11, fontSize: 13, textAlignVertical: "top" },
   primary: { alignItems: "center", backgroundColor: "#22d3ee", borderRadius: 9, paddingHorizontal: 12, paddingVertical: 10 },
   primaryText: { color: "#04111d", fontWeight: "800", fontSize: 12 },

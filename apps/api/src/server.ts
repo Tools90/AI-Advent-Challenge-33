@@ -696,6 +696,8 @@ function systemPrompt(ragContext: string, summary = ""): string {
 Используй инструменты для операций сервиса; не выдумывай данные. Если не хватает обязательных данных, задай уточняющий вопрос.
 Изменяющие операции (create_workout, update_workout, add_exercise_to_workout) backend выполнит только после подтверждения пользователя. Если пользователь просит изменить данные, обязательно вызови соответствующий инструмент изменения; backend сам создаст запрос на подтверждение, не ограничивайся текстовым вопросом. Если пользователь просит создать тренировку и добавить в неё упражнения, сначала найди подходящие упражнения read-инструментами, затем передай их все в create_workout в поле items — пользователь должен подтвердить создание тренировки с упражнениями одним действием. Не создавай пустую тренировку и не используй add_exercise_to_workout для новой тренировки, если упражнения можно было включить в create_workout. Если запрос содержит несколько шагов (например, создать тренировку, найти упражнения и добавить их), выполняй шаги по порядку; после подтверждения изменения продолжай оставшиеся шаги.
 Если инструмент вернул ошибку, сообщи пользователю точную проблему.
+История диалога — только контекст, а не источник истины о данных сервиса. Перед ответом о существующих тренировках и перед изменением существующей тренировки проверяй актуальные данные через list_workouts. Если в истории сказано, что тренировка создана, но в list_workouts её нет — значит, действие не выполнено; сообщи об этом.
+Сообщение «Нужно подтверждение: ...» в истории означает, что действие ещё НЕ выполнено, а только ожидает нажатия кнопки. Если пользователь пишет подтверждение текстом («подтверждаю», «да, создавай» и т.п.), НЕ считай действие выполненным: снова вызови соответствующий инструмент изменения, чтобы backend создал новую карточку подтверждения. Никогда не утверждай, что тренировка создана/изменена/удалена или упражнение добавлено, пока не получен результат выполнения после нажатия кнопки «Подтвердить».
 Отвечай по-русски, кратко и по делу. Если используешь методические материалы, укажи источник в квадратных скобках.
 Методические материалы:
 ${ragContext || "нет"}${summary.trim() ? `\n\nКраткое содержание предыдущей части диалога:\n${summary.trim()}` : ""}`;
@@ -860,9 +862,12 @@ app.post("/api/agent/chat", async (request, reply) => {
   ];
   try {
     const result = await runAgent(messages, [], true, telemetry, sessionId);
+    const historyAnswer = result.pendingActions.length
+      ? `Ожидает подтверждения пользователя (действие НЕ выполнено): ${result.answer}`
+      : result.answer;
     await appendConversationMessages(sessionId, [
       { role: "user", content: parsed.data.message },
-      { role: "assistant", content: result.answer },
+      { role: "assistant", content: historyAnswer },
     ]);
     await maybeSummarizeConversation(sessionId, telemetry);
     await finishAgentTelemetry(telemetry, 200);
@@ -916,7 +921,10 @@ app.post("/api/agent/confirm", async (request, reply) => {
   try {
     const final = await runAgent(messages, trace, true, telemetry, record.sessionId);
     if (record.sessionId) {
-      await appendConversationMessages(record.sessionId, [{ role: "assistant", content: final.answer }]);
+      const historyAnswer = final.pendingActions.length
+        ? `Ожидает подтверждения пользователя (действие НЕ выполнено): ${final.answer}`
+        : final.answer;
+      await appendConversationMessages(record.sessionId, [{ role: "assistant", content: historyAnswer }]);
       await maybeSummarizeConversation(record.sessionId, telemetry);
     }
     await finishAgentTelemetry(telemetry, 200);

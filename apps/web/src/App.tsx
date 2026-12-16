@@ -239,6 +239,7 @@ export function App() {
                 {message.pending?.map((action) => (
                   <div className="pending" key={action.id}>
                     <div>{action.description}</div>
+                    <p className="pending-note">Нажмите «Подтвердить», чтобы выполнить действие. Текст в чате его не подтверждает.</p>
                     <button className="primary small" disabled={confirming === action.id} onClick={() => void confirm(action.id, true, message.id)}>
                       {confirming === action.id ? "Выполняю…" : "Подтвердить"}
                     </button>
