@@ -44,7 +44,7 @@ Observer раз в минуту проверяет:
 - `daily_budget` — расход за 24 часа выше `DAILY_BUDGET_USD`;
 - `monthly_budget` — расход за 31 день выше `MONTHLY_BUDGET_USD`.
 
-Периодическая сводка отправляется каждые `REPORT_INTERVAL_MINUTES` минут (по умолчанию 10) и охватывает этот же интервал. Канал — Telegram Bot API (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`). Повторы алертов ограничены `ALERT_COOLDOWN_MINUTES`; состояние (включая `lastReportAt`) хранится в `/data/observer-state.json`.
+Периодическая сводка отправляется каждые `REPORT_INTERVAL_MINUTES` минут (по умолчанию 10) и охватывает этот же интервал. Канал — Telegram Bot API (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`). Повторы алертов ограничены `ALERT_COOLDOWN_MINUTES`; первые `ALERT_STARTUP_GRACE_SECONDS` секунд после старта observer алерты не проверяются, чтобы деплой не вызывал ложных срабатываний. Состояние (включая `lastReportAt`) хранится в `/data/observer-state.json`.
 
 ## Проверка отказа
 

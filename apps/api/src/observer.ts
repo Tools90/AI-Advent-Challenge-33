@@ -37,6 +37,8 @@ const ALERT_MIN_REQUESTS = envNumber("ALERT_MIN_REQUESTS", 3);
 const ALERT_P95_SECONDS = envNumber("ALERT_P95_SECONDS", 15);
 const ALERT_COOLDOWN_MS = envNumber("ALERT_COOLDOWN_MINUTES", 30) * 60_000;
 const ALERT_WINDOW_MINUTES = envNumber("ALERT_WINDOW_MINUTES", 5);
+const ALERT_STARTUP_GRACE_SECONDS = envNumber("ALERT_STARTUP_GRACE_SECONDS", 45);
+const observerStartedAt = Date.now();
 
 function readKeyFile(path: string): string {
   try {
@@ -448,7 +450,9 @@ async function tick(): Promise<void> {
       const report = await generateAgentReport("periodic");
       await sendTelegram(`📊 AI Trainer — сводка за ${REPORT_INTERVAL_MINUTES} мин\n\n${report}`);
     }
-    await checkAlerts();
+    if (Date.now() - observerStartedAt >= ALERT_STARTUP_GRACE_SECONDS * 1000) {
+      await checkAlerts();
+    }
   } catch (error) {
     console.error("observer tick failed", error instanceof Error ? error.message : String(error));
   } finally {
