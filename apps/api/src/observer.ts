@@ -376,6 +376,15 @@ async function generateAgentReport(kind: "periodic" | "alert", context?: string)
 
 type AlertCondition = { type: string; triggered: boolean; message: string };
 
+function recoveryMessage(type: string): string {
+  if (type === "api_down") return "доступность API восстановлена — сервис снова отвечает (up{job=\"api\"} = 1).";
+  if (type === "high_error_rate") return "доля ошибок вернулась в норму.";
+  if (type === "high_latency") return "задержка p95 вернулась в норму.";
+  if (type === "daily_budget") return "расход за 24 часа больше не превышает дневной бюджет.";
+  if (type === "monthly_budget") return "расход за 31 день больше не превышает месячный бюджет.";
+  return "состояние сервиса вернулось в норму.";
+}
+
 async function evaluateAlerts(): Promise<AlertCondition[]> {
   const windowEvents = await readTelemetryEvents(ALERT_WINDOW_MINUTES);
   const windowSummary = summarizeTelemetry(windowEvents);
@@ -422,12 +431,12 @@ async function checkAlerts(): Promise<void> {
     if (condition.triggered) {
       if (!entry || !entry.active || now - entry.lastSentAt >= ALERT_COOLDOWN_MS) {
         const report = await generateAgentReport("alert", `${condition.type}: ${condition.message}`);
-        await sendTelegram(`🚨 AI Trainer alert\n${condition.message}\n\n${report}`);
+        await sendTelegram(`🚨 AI Trainer — АЛЕРТ\n${condition.message}\n\n${report}`);
         state.alerts[condition.type] = { active: true, lastSentAt: now };
         changed = true;
       }
     } else if (entry?.active) {
-      await sendTelegram(`✅ AI Trainer: показатель восстановился (${condition.type}).`);
+      await sendTelegram(`✅ AI Trainer: ${recoveryMessage(condition.type)}`);
       state.alerts[condition.type] = { active: false, lastSentAt: entry.lastSentAt };
       changed = true;
     }
