@@ -29,8 +29,7 @@ const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN?.trim() ?? "";
 const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID?.trim() ?? "";
 const SCHEDULER_ENABLED = process.env.OBSERVER_SCHEDULER_ENABLED !== "false";
 const CHECK_INTERVAL_SECONDS = Math.max(10, Number(process.env.OBSERVER_CHECK_INTERVAL_SECONDS ?? 60));
-const REPORT_TIME = parseReportTime(process.env.REPORT_TIME ?? "09:00");
-const REPORT_TIMEZONE = process.env.REPORT_TIMEZONE ?? "Europe/Moscow";
+const REPORT_INTERVAL_MINUTES = Math.max(1, envNumber("REPORT_INTERVAL_MINUTES", 10));
 const DAILY_BUDGET_USD = envNumber("DAILY_BUDGET_USD", 1);
 const MONTHLY_BUDGET_USD = envNumber("MONTHLY_BUDGET_USD", 10);
 const ALERT_ERROR_RATE_THRESHOLD = envNumber("ALERT_ERROR_RATE_THRESHOLD", 0.2);
@@ -50,17 +49,6 @@ function readKeyFile(path: string): string {
 function envNumber(name: string, fallback: number): number {
   const value = Number(process.env[name]);
   return Number.isFinite(value) && value >= 0 ? value : fallback;
-}
-
-function parseReportTime(value: string): { hour: number; minute: number } {
-  const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
-  if (!match) return { hour: 9, minute: 0 };
-  const hour = Number(match[1]);
-  const minute = Number(match[2]);
-  if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
-    return { hour: 9, minute: 0 };
-  }
-  return { hour, minute };
 }
 
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {
@@ -299,13 +287,13 @@ async function runObserverAgent(messages: ChatMessage[], trace: ToolTrace[]): Pr
 }
 
 type AlertEntry = { active: boolean; lastSentAt: number };
-type ObserverState = { lastDailyReportDate?: string; alerts: Record<string, AlertEntry> };
+type ObserverState = { lastReportAt?: number; alerts: Record<string, AlertEntry> };
 
 async function loadState(): Promise<ObserverState> {
   try {
     const parsed = JSON.parse(await fs.readFile(STATE_FILE, "utf8")) as Partial<ObserverState>;
     return {
-      lastDailyReportDate: typeof parsed.lastDailyReportDate === "string" ? parsed.lastDailyReportDate : undefined,
+      lastReportAt: typeof parsed.lastReportAt === "number" && Number.isFinite(parsed.lastReportAt) ? parsed.lastReportAt : undefined,
       alerts: parsed.alerts && typeof parsed.alerts === "object" ? (parsed.alerts as Record<string, AlertEntry>) : {},
     };
   } catch {
@@ -347,13 +335,13 @@ async function sendTelegram(text: string): Promise<boolean> {
   }
 }
 
-async function fallbackReport(kind: "daily" | "alert", context?: string): Promise<string> {
-  const minutes = kind === "daily" ? 1440 : ALERT_WINDOW_MINUTES;
+async function fallbackReport(kind: "periodic" | "alert", context?: string): Promise<string> {
+  const minutes = kind === "periodic" ? REPORT_INTERVAL_MINUTES : ALERT_WINDOW_MINUTES;
   const summary = await getSummary(minutes);
   const topCost = topTelemetryRequests(await readTelemetryEvents(minutes), "cost", 3);
   const lines = [
-    kind === "alert" && context ? `Алерт: ${context}` : "Ежедневная сводка AI Trainer",
-    `Период: ${minutes} мин. Запросов: ${summary.requests}, ошибок: ${summary.errors} (${(summary.errorRate * 100).toFixed(1)}%)`,
+    kind === "alert" && context ? `Алерт: ${context}` : `Сводка AI Trainer за последние ${minutes} мин`,
+    `Запросов: ${summary.requests}, ошибок: ${summary.errors} (${(summary.errorRate * 100).toFixed(1)}%)`,
     `Стоимость: $${summary.totalCostUsd.toFixed(5)}; токены: ${summary.totalTokens}; вызовов модели: ${summary.modelCalls}`,
     `Длительность: p50 ${summary.p50DurationMs} мс, p95 ${summary.p95DurationMs} мс; повторных запросов: ${summary.repeatedRequests}`,
     `API: ${summary.service.up === false ? "недоступен (Prometheus up=0)" : summary.service.up === true ? "доступен" : "статус неизвестен (Prometheus недоступен)"}`,
@@ -364,10 +352,10 @@ async function fallbackReport(kind: "daily" | "alert", context?: string): Promis
   return lines.join("\n");
 }
 
-async function generateAgentReport(kind: "daily" | "alert", context?: string): Promise<string> {
+async function generateAgentReport(kind: "periodic" | "alert", context?: string): Promise<string> {
   const prompt =
-    kind === "daily"
-      ? "Сформируй ежедневную сводку мониторинга за последние 24 часа: расход, токены, число запросов, доля ошибок, самые дорогие и самые медленные запросы, вызовы инструментов, повторные запросы, доступность сервиса. Обязательно используй инструменты мониторинга."
+    kind === "periodic"
+      ? `Сформируй сводку мониторинга за последние ${REPORT_INTERVAL_MINUTES} минут: расход, токены, число запросов, доля ошибок, самые дорогие и самые медленные запросы, вызовы инструментов, повторные запросы, доступность сервиса. Обязательно используй инструменты мониторинга.`
       : `Сработал алерт мониторинга: ${context ?? "превышен порог"}. Проверь метрики и объясни, что произошло, по данным инструментов. Укажи период, цифры и вероятную причину только на основе метрик.`;
   try {
     const response = await runObserverAgent(
@@ -445,25 +433,6 @@ async function checkAlerts(): Promise<void> {
   if (changed) await saveState(state);
 }
 
-const zonedFormatter = new Intl.DateTimeFormat("en-CA", {
-  timeZone: REPORT_TIMEZONE,
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
-
-function getZonedParts(date: Date): { dateKey: string; hour: number; minute: number } {
-  const parts = Object.fromEntries(zonedFormatter.formatToParts(date).map((part) => [part.type, part.value]));
-  return {
-    dateKey: `${parts.year ?? ""}-${parts.month ?? ""}-${parts.day ?? ""}`,
-    hour: Number(parts.hour ?? 0),
-    minute: Number(parts.minute ?? 0),
-  };
-}
-
 let tickRunning = false;
 
 async function tick(): Promise<void> {
@@ -471,12 +440,13 @@ async function tick(): Promise<void> {
   tickRunning = true;
   try {
     const state = await loadState();
-    const now = getZonedParts(new Date());
-    if (now.hour === REPORT_TIME.hour && now.minute === REPORT_TIME.minute && state.lastDailyReportDate !== now.dateKey) {
-      state.lastDailyReportDate = now.dateKey;
+    const now = Date.now();
+    const reportIntervalMs = REPORT_INTERVAL_MINUTES * 60_000;
+    if (!state.lastReportAt || now - state.lastReportAt >= reportIntervalMs) {
+      state.lastReportAt = now;
       await saveState(state);
-      const report = await generateAgentReport("daily");
-      await sendTelegram(`📊 AI Trainer — ежедневная сводка\n\n${report}`);
+      const report = await generateAgentReport("periodic");
+      await sendTelegram(`📊 AI Trainer — сводка за ${REPORT_INTERVAL_MINUTES} мин\n\n${report}`);
     }
     await checkAlerts();
   } catch (error) {
