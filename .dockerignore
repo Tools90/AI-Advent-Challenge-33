@@ -1,0 +1,15 @@
+.git
+.github
+node_modules
+**/node_modules
+**/dist
+**/build
+**/.expo
+.env
+.env.*
+!.env.example
+apps/api/data
+apps/mobile/android
+apps/mobile/ios
+*.log
+api_key.txt
